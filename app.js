@@ -125,6 +125,8 @@
   /* ---------- rendering ---------- */
   function renderResults(parsed, result, trace) {
     renderSummary(result);
+    renderViewer(result);
+    renderHeatmap(result);
     renderRadar(result);
     renderComposition(result);
     renderProcesses(result);
@@ -226,7 +228,7 @@
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     const sx = x => pad + (x - x0) / Math.max(1e-9, x1 - x0) * (W - 2 * pad);
     const sy = y => H - pad - (y - y0) / Math.max(1e-9, y1 - y0) * (H - 2 * pad);
-    const rad = Math.max(3, Math.min(8, 500 / Math.sqrt(r.rows.length)));
+    const rad = Math.max(1.5, Math.min(4.5, 260 / Math.sqrt(r.rows.length)));
     let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="空间分布图">`;
     s += `<rect x="0" y="0" width="${W}" height="${H}" fill="#0a0f1d" rx="10"/>`;
     r.rows.forEach(d => {
@@ -294,6 +296,190 @@
       <td>${d.processes.slice(0, 3).map(p => p.name).join(' / ')}</td></tr>`).join('');
     const more = r.rows.length > 500 ? `<p class="hint">仅显示前 500 行，共 ${r.rows.length} 行；完整结果见下载的 JSON。</p>` : '';
     $('#roiTable').innerHTML = `<thead><tr><th>ROI</th><th>x</th><th>y</th><th>组织状态</th><th>概率</th><th>TSI</th><th>主要病理过程</th></tr></thead><tbody>${rows}</tbody>` + `</table>` + more;
+  }
+
+  /* ---------- colormaps ---------- */
+  const CMAP_PLASMA = ['#0d0887', '#46039f', '#7201a8', '#9c179e', '#bd3786', '#d8576b', '#ed7953', '#fb9f3a', '#fdca26', '#f0f921'];
+  const CMAP_VIRIDIS = ['#440154', '#482878', '#3e4989', '#31688e', '#26828e', '#1f9e89', '#35b779', '#6ece58', '#b5de2b', '#fde725'];
+  function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+  function sampleCmap(stops, t) {
+    t = Math.max(0, Math.min(1, t));
+    const x = t * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
+    const a = hexToRgb(stops[i]), b = hexToRgb(stops[i + 1]);
+    return `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
+  }
+  function divColor(z) {
+    const t = Math.max(-1, Math.min(1, z / 3));
+    return t >= 0 ? sampleCmap(['#1b2438', '#7f1d1d', '#ef4444'], t) : sampleCmap(['#1b2438', '#0c4a6e', '#38bdf8'], -t);
+  }
+
+  /* ---------- multimodal image viewer ---------- */
+  const viewer = { result: null, metric: 'state', grid: null, playing: false, timer: null };
+  const VIEWER_METRICS = () => ['state', 'tsi', ...BIOMARKERS.map(b => b.key)];
+
+  function buildGrid(rows) {
+    const xs = Array.from(new Set(rows.map(d => d.x).filter(v => v !== null && isFinite(v)))).sort((a, b) => a - b);
+    const ys = Array.from(new Set(rows.map(d => d.y).filter(v => v !== null && isFinite(v)))).sort((a, b) => a - b);
+    if (xs.length < 2 || ys.length < 2 || xs.length > 512 || ys.length > 512) return null;
+    const xi = new Map(xs.map((v, i) => [v, i])), yi = new Map(ys.map((v, i) => [v, i]));
+    const cells = new Map();
+    rows.forEach(d => {
+      if (d.x === null || d.y === null || !isFinite(d.x) || !isFinite(d.y)) return;
+      cells.set(xi.get(d.x) + ',' + yi.get(d.y), d);
+    });
+    return { nx: xs.length, ny: ys.length, cells, off: null };
+  }
+
+  function renderViewer(r) {
+    const hasXY = r.rows.some(d => d.x !== null && d.y !== null && isFinite(d.x) && isFinite(d.y));
+    const panel = $('#viewerPanel');
+    if (!hasXY) { panel.hidden = true; return; }
+    panel.hidden = false;
+    const grid = buildGrid(r.rows);
+    if (!grid) { panel.hidden = true; return; }
+    grid.off = document.createElement('canvas'); grid.off.width = grid.nx; grid.off.height = grid.ny;
+    const cvEl = $('#viewerCanvas'); cvEl.width = grid.nx * 8; cvEl.height = grid.ny * 8;
+    viewer.result = r; viewer.grid = grid;
+    if (!VIEWER_METRICS().includes(viewer.metric)) viewer.metric = 'state';
+    const sel = $('#viewerMetric');
+    sel.innerHTML = [
+      `<option value="state">组织状态分割</option>`,
+      `<option value="tsi">组织状态指数 TSI</option>`,
+      ...BIOMARKERS.map(b => `<option value="${b.key}">${b.label} · ${b.name} (${b.unit})</option>`)
+    ].join('');
+    sel.value = viewer.metric;
+    sel.onchange = () => { viewer.metric = sel.value; drawViewer(); };
+    const playBtn = $('#viewerPlay');
+    playBtn.onclick = togglePlay;
+    if (viewer.playing) { clearInterval(viewer.timer); viewer.timer = setInterval(nextMetric, 900); }
+    drawViewer();
+  }
+
+  function togglePlay() {
+    const btn = $('#viewerPlay');
+    viewer.playing = !viewer.playing;
+    btn.classList.toggle('on', viewer.playing);
+    btn.textContent = viewer.playing ? '⏸ 停止轮播' : '▶ 自动轮播';
+    document.querySelector('.scanline').classList.toggle('active', viewer.playing);
+    if (viewer.playing) viewer.timer = setInterval(nextMetric, 900);
+    else clearInterval(viewer.timer);
+  }
+  function nextMetric() {
+    const list = VIEWER_METRICS();
+    viewer.metric = list[(list.indexOf(viewer.metric) + 1) % list.length];
+    $('#viewerMetric').value = viewer.metric;
+    drawViewer();
+  }
+
+  function drawViewer() {
+    const r = viewer.result, g = viewer.grid; if (!r || !g) return;
+    const m = viewer.metric;
+    const octx = g.off.getContext('2d');
+    octx.clearRect(0, 0, g.nx, g.ny);
+    const bio = m !== 'state' && m !== 'tsi' ? BIOMARKERS.find(b => b.key === m) : null;
+    g.cells.forEach((d, k) => {
+      const [ix, iy] = k.split(',').map(Number);
+      let col;
+      if (m === 'state') col = d.state.color;
+      else if (m === 'tsi') col = sampleCmap(CMAP_VIRIDIS, d.tsi);
+      else {
+        const v = d.values[m]; if (v === null || v === undefined) return;
+        const z = (v - bio.ref) / bio.sd;
+        col = sampleCmap(CMAP_PLASMA, (z + 3) / 6);
+      }
+      octx.fillStyle = col; octx.fillRect(ix, iy, 1, 1);
+    });
+    const cv = $('#viewerCanvas'), ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.imageSmoothingEnabled = m !== 'state';
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(g.off, 0, 0, g.nx, g.ny, 0, 0, cv.width, cv.height);
+
+    $('#viewerSub').textContent = `· ${g.nx}×${g.ny} 网格 · 悬停查看 ROI 详情`;
+    const lg = $('#viewerLegend');
+    if (m === 'state') {
+      const counts = {};
+      r.rows.forEach(d => { if (d.x !== null) counts[d.stateId] = (counts[d.stateId] || 0) + 1; });
+      const items = r.states.filter(s => counts[s.id]).sort((a, b) => counts[b.id] - counts[a.id]);
+      lg.innerHTML = `<div class="viewer-title">组织状态分割<small>按每个 ROI 的 22 项标志物分类结果着色</small></div>
+        <div class="state-grid">${items.map(s => `<div class="state-item"><i style="background:${s.color}"></i>${s.name}<b>${counts[s.id]}</b></div>`).join('')}</div>`;
+    } else if (m === 'tsi') {
+      lg.innerHTML = `<div class="viewer-title">组织状态指数 TSI<small>严重度加权后验，0 = 健康 → 1 = 最重度</small></div>
+        <div class="colorbar" style="background:linear-gradient(90deg,${CMAP_VIRIDIS.join(',')})"></div>
+        <div class="colorbar-labels"><span>0.00</span><span>0.50</span><span>1.00</span></div>
+        <div class="viewer-stats">
+          <div class="vstat"><div class="k">均值</div><div class="v">${r.meanTSI.toFixed(2)}</div></div>
+          <div class="vstat"><div class="k">最大</div><div class="v">${Math.max(...r.rows.map(d => d.tsi)).toFixed(2)}</div></div>
+          <div class="vstat"><div class="k">TSI ≥ 0.4 占比</div><div class="v">${(100 * r.rows.filter(d => d.tsi >= 0.4).length / r.rows.length).toFixed(0)}%</div></div>
+        </div>`;
+    } else {
+      const vals = r.rows.map(d => d.values[m]).filter(v => v !== null && v !== undefined && isFinite(v));
+      const mn = Math.min(...vals), mx = Math.max(...vals), avg = r.meanVals[m];
+      lg.innerHTML = `<div class="viewer-title">${bio.label} · ${bio.name}<small>${bio.desc} · 单位 ${bio.unit}</small></div>
+        <div class="colorbar" style="background:linear-gradient(90deg,${CMAP_PLASMA.join(',')})"></div>
+        <div class="colorbar-labels"><span>${(bio.ref - 3 * bio.sd).toFixed(1)}</span><span>参考 ${bio.ref}</span><span>${(bio.ref + 3 * bio.sd).toFixed(1)}</span></div>
+        <div class="viewer-stats">
+          <div class="vstat"><div class="k">均值</div><div class="v">${avg === null ? '—' : avg.toFixed(1)}</div></div>
+          <div class="vstat"><div class="k">范围</div><div class="v">${mn.toFixed(1)}–${mx.toFixed(1)}</div></div>
+          <div class="vstat"><div class="k">均值 z-score</div><div class="v">${r.meanZ[m] > 0 ? '+' : ''}${r.meanZ[m].toFixed(1)}σ</div></div>
+        </div>`;
+    }
+  }
+
+  // hover tooltip on the canvas
+  (function wireViewerHover() {
+    const cv = $('#viewerCanvas'), tip = $('#viewerTip');
+    cv.addEventListener('mousemove', e => {
+      const r = viewer.result, g = viewer.grid; if (!r || !g) return;
+      const rect = cv.getBoundingClientRect();
+      const ix = Math.floor((e.clientX - rect.left) / rect.width * g.nx);
+      const iy = Math.floor((e.clientY - rect.top) / rect.height * g.ny);
+      const d = g.cells.get(ix + ',' + iy);
+      if (!d) { tip.hidden = true; return; }
+      const m = viewer.metric;
+      let line2;
+      if (m === 'state') line2 = `组织状态：${d.state.name}（${(d.prob * 100).toFixed(0)}%）`;
+      else if (m === 'tsi') line2 = `TSI：${d.tsi.toFixed(2)}`;
+      else { const b = BIOMARKERS.find(x => x.key === m); const v = d.values[m]; const z = d.z[m]; line2 = `${b.label}：${v === null ? '—' : v.toFixed(2)} ${b.unit}（z ${z === null ? '—' : (z > 0 ? '+' : '') + z.toFixed(1)}）`; }
+      tip.innerHTML = `${d.id} · (${d.x}, ${d.y}) mm<br>${line2}`;
+      tip.style.left = (e.clientX - rect.left + cv.offsetLeft) / cv.offsetWidth * 100 + '%';
+      tip.style.top = (e.clientY - rect.top + cv.offsetTop) / cv.offsetHeight * 100 + '%';
+      tip.hidden = false;
+    });
+    cv.addEventListener('mouseleave', () => { tip.hidden = true; });
+  })();
+
+  /* ---------- state × biomarker heatmap ---------- */
+  function renderHeatmap(r) {
+    const cols = BIOMARKERS, rows = r.states;
+    const counts = {};
+    r.rows.forEach(d => { counts[d.stateId] = (counts[d.stateId] || 0) + 1; });
+    const labelW = 190, cellW = 33, cellH = 26, top = 96, padR = 16;
+    const W = labelW + cols.length * cellW + padR;
+    const H = top + rows.length * cellH + 14;
+    let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="组织状态特征热图">`;
+    cols.forEach((b, j) => {
+      const x = labelW + j * cellW + cellW - 6;
+      s += `<text class="hm-col" transform="translate(${x},${top - 8}) rotate(-55)" text-anchor="start">${b.label}</text>`;
+    });
+    rows.forEach((st, i) => {
+      const y = top + i * cellH;
+      s += `<rect x="0" y="${y}" width="12" height="12" rx="3" fill="${st.color}" transform="translate(0,${(cellH - 12) / 2})"/>`;
+      s += `<text class="hm-label" x="20" y="${y + cellH / 2 + 4}">${st.name}${counts[st.id] ? ` <tspan fill="#8b9bb4">(n=${counts[st.id]})</tspan>` : ''}</text>`;
+      cols.forEach((b, j) => {
+        const z = st.z[b.key] || 0;
+        const x = labelW + j * cellW;
+        s += `<rect class="hm-cell" x="${x}" y="${y}" width="${cellW - 2}" height="${cellH - 2}" fill="${divColor(z)}"><title>${st.name} · ${b.label}: ${z > 0 ? '+' : ''}${z.toFixed(1)}σ</title></rect>`;
+      });
+    });
+    // legend
+    const lx = W - 150, ly = 16;
+    s += `<text class="hm-label" x="${lx - 8}" y="${ly + 11}" text-anchor="end">z-score</text>`;
+    s += `<rect x="${lx}" y="${ly}" width="120" height="14" rx="4" fill="url(#hmgrad)"/>`;
+    s += `<defs><linearGradient id="hmgrad"><stop offset="0" stop-color="#38bdf8"/><stop offset="0.5" stop-color="#1b2438"/><stop offset="1" stop-color="#ef4444"/></linearGradient></defs>`;
+    s += `<text class="hm-col" x="${lx}" y="${ly + 30}">−3σ</text><text class="hm-col" x="${lx + 60}" y="${ly + 30}" text-anchor="middle">0</text><text class="hm-col" x="${lx + 120}" y="${ly + 30}" text-anchor="end">+3σ</text>`;
+    s += `</svg>`;
+    $('#heatmapWrap').innerHTML = s;
   }
 
   /* ---------- report ---------- */

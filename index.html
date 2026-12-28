@@ -34,9 +34,11 @@
       <div class="dz-sub">每行一个 ROI/体素，列名包含 NAA、Cr、Cho、mIn、Gln、Glu、GABA、GSH、Tau、NAAG、Lac 与 OEF、DBV、T2′、T2*、QSM、AWF、EWF、MWF、T1、T2、PD（可含 id/x/y/state 列）</div>
       <div class="dz-samples">
         <span>没有数据？加载示例：</span>
-        <button class="chip" data-sample="samples/tumor_case.csv">脑肿瘤病例（GBM + 水肿）</button>
-        <button class="chip" data-sample="samples/tumor_grading.csv">胶质瘤分级（OG-II / OG-III）</button>
+        <button class="chip" data-sample="samples/tumor_case.csv">GBM + 水肿</button>
+        <button class="chip" data-sample="samples/tumor_grading.csv">胶质瘤分级 OG-II/III</button>
+        <button class="chip" data-sample="samples/meningioma_case.csv">脑膜瘤</button>
         <button class="chip" data-sample="samples/ms_case.csv">MS 病灶分期</button>
+        <button class="chip" data-sample="samples/healthy_control.csv">健康对照</button>
       </div>
     </div>
   </section>
@@ -51,6 +53,26 @@
   <section id="results" hidden>
     <div class="summary-grid" id="summaryGrid"></div>
 
+    <div class="panel" id="viewerPanel">
+      <div class="viewer-head">
+        <h2>多模态影像查看器 <small id="viewerSub"></small></h2>
+        <div class="viewer-actions">
+          <select id="viewerMetric" aria-label="选择显示指标"></select>
+          <button class="chip" id="viewerPlay">▶ 自动轮播</button>
+        </div>
+      </div>
+      <div class="viewer-body">
+        <div class="viewer-canvas-wrap">
+          <canvas id="viewerCanvas" width="512" height="512"></canvas>
+          <div class="scanline"></div>
+          <div class="viewer-tip" id="viewerTip" hidden></div>
+        </div>
+        <div class="viewer-side">
+          <div id="viewerLegend"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="two-col">
       <div class="panel">
         <h2>生物标志物雷达图 <small>（z-score，相对健康白质）</small></h2>
@@ -62,6 +84,11 @@
         <div class="stackbar" id="compBar"></div>
         <div class="comp-list" id="compList"></div>
       </div>
+    </div>
+
+    <div class="panel">
+      <h2>组织状态 × 生物标志物 特征热图 <small>（参考谱 z-score，红=升高，蓝=降低）</small></h2>
+      <div class="table-scroll"><div id="heatmapWrap"></div></div>
     </div>
 
     <div class="two-col">

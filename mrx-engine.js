@@ -126,7 +126,8 @@
   }
 
   function classifyRow(z, states) {
-    const T = 0.8;
+    // Sharp softmax so healthy tissue carries negligible lesion posterior mass.
+    const T = 0.45;
     const post = softmaxPosterior(distances(z, states), T);
     let best = post[0];
     for (const p of post) if (p.prob > best.prob) best = p;

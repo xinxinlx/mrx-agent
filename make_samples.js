@@ -1,4 +1,6 @@
 // Generate sample CSVs from the state library, with realistic noise.
+// Each case is a synthetic axial brain slice (64x64 mm, 1 mm grid):
+// cortical GM ribbon, white matter, ventricles (CSF) and lesion discs.
 // Usage: node make_samples.js
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +16,6 @@ function mulberry32(a) {
 }
 function makeRng(seed) {
   const r = mulberry32(seed);
-  // Box-Muller
   return () => {
     let u = 0, v = 0;
     while (u === 0) u = r();
@@ -23,70 +24,81 @@ function makeRng(seed) {
   };
 }
 
-const headers = ['id', 'x', 'y', ...D.BIOMARKERS.map(b => b.key)];
+const ALL_STATES = D.STATES_TUMOR.concat(D.STATES_MS);
+const stateById = id => ALL_STATES.find(s => s.id === id);
 
-function valueFor(key, state, rng, noise = 0.35) {
+function valueFor(key, state, rng, noise) {
   const b = D.BIOMARKERS.find(x => x.key === key);
   const z = (state.z[key] || 0) + rng() * noise;
   let v = b.ref + z * b.sd;
   if (key === 'QSM') return Math.round(v * 10) / 10;
-  if (key === 'NAA' || key === 'Cr' || key === 'Cho' || key === 'mIn' || key === 'Gln' || key === 'Glu' || key === 'GABA' || key === 'GSH' || key === 'Tau' || key === 'NAAG' || key === 'Lac') {
-    v = Math.max(0.05, v);
-  }
-  if (key === 'MWF' || key === 'AWF' || key === 'EWF' || key === 'PD' || key === 'DBV' || key === 'OEF') v = Math.max(0.1, Math.min(100, v));
+  if (['MWF', 'AWF', 'EWF', 'PD', 'DBV', 'OEF'].includes(key)) v = Math.max(0.1, Math.min(100, v));
+  else if (key !== 'T1' && key !== 'T2' && key !== 'T2s' && key !== 'T2p') v = Math.max(0.02, v);
   return Math.round(v * 100) / 100;
 }
 
+const CX = 32, CY = 32, RX = 27, RY = 30;
+
 function buildCase(filename, seed, spec) {
-  // spec: [{ stateId, n, cx, cy, r }] — discs placed on a 60x60 grid
   const rng = makeRng(seed);
+  const noise = spec.noise || 0.35;
+  // lesion discs sorted largest-first so smaller cores override outer rings
+  const discs = (spec.lesions || []).map(c => ({ ...c, st: stateById(c.stateId) })).sort((a, b) => b.r - a.r);
   const rows = [];
   let idx = 0;
-  const states = spec.cells.map(c => ({ ...c, st: D.STATES_TUMOR.concat(D.STATES_MS).find(s => s.id === c.stateId) }))
-    .sort((a, b) => a.r - b.r); // smallest disc wins where they overlap
-  for (let gx = 0; gx < 60; gx += 2) {
-    for (let gy = 0; gy < 60; gy += 2) {
-      // pick state by nearest circle that contains point
-      let chosen = null, best = Infinity;
-      for (const c of states) {
-        const d = Math.hypot(gx - c.cx, gy - c.cy);
-        if (d <= c.r && d < best) { best = d; chosen = c; }
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const rr = Math.hypot((x - CX) / RX, (y - CY) / RY);
+      if (rr > 1) continue;
+      // cortical GM ribbon + WM core
+      let st = rr >= 0.82 ? stateById('GM') : stateById('WM');
+      // ventricles: two ellipses left/right of midline
+      const vent = (dx, dy) => Math.hypot((x - (CX + dx)) / 4.5, (y - (CY + dy)) / 9) <= 1;
+      if (vent(-6, 0) || vent(6, 0)) st = stateById('CSF');
+      // lesions override
+      for (const c of discs) {
+        if (Math.hypot(x - c.cx, y - c.cy) <= c.r) st = c.st;
       }
-      if (!chosen) continue;
-      if (spec.maxRows && rows.length >= spec.maxRows) break;
-      const rec = { id: `ROI-${String(++idx).padStart(4, '0')}`, x: gx + (rng() < .5 ? 0 : 1), y: gy + (rng() < .5 ? 0 : 1) };
-      for (const b of D.BIOMARKERS) rec[b.key] = valueFor(b.key, chosen.st, rng, spec.noise || 0.35);
+      // optional per-lesion dropout for texture (holes)
+      if (spec.holes && st.group === 'lesion' && rng() < spec.holes) continue;
+      const rec = { id: `ROI-${String(++idx).padStart(4, '0')}`, x, y };
+      for (const b of D.BIOMARKERS) rec[b.key] = valueFor(b.key, st, rng, noise);
       rows.push(rec);
     }
   }
   const header = 'id,x,y,' + D.BIOMARKERS.map(b => b.key).join(',');
   const lines = [header, ...rows.map(r => Object.values(r).join(','))];
   fs.writeFileSync(path.join(__dirname, filename), lines.join('\n') + '\n');
-  console.log(filename, rows.length, 'rows', rows.length ? `${rows[0].id}` : '');
+  console.log(filename.padEnd(34), String(rows.length).padStart(5), 'rows');
 }
 
-// 1) GBM + edema + healthy WM
-buildCase('samples/tumor_case.csv', 42, { noise: 0.35, cells: [
-  { stateId: 'WM', n: 0, cx: 0, cy: 0, r: 200 }, // everything else falls here
-  { stateId: 'OEDEMA', cx: 42, cy: 30, r: 12 },
-  { stateId: 'GBM', cx: 42, cy: 30, r: 6 },
-  { stateId: 'GM', cx: 8, cy: 50, r: 7 },
-  { stateId: 'CSF', cx: 54, cy: 12, r: 4 }
+// 1) GBM + peritumoral edema
+buildCase('samples/tumor_case.csv', 42, { noise: 0.35, lesions: [
+  { stateId: 'OEDEMA', cx: 42, cy: 32, r: 13 },
+  { stateId: 'GBM', cx: 42, cy: 32, r: 7 }
 ]});
 
-// 2) Oligodendroglioma grading case: OG-II and OG-III
-buildCase('samples/tumor_grading.csv', 7, { noise: 0.35, cells: [
-  { stateId: 'WM', cx: 0, cy: 0, r: 200 },
-  { stateId: 'OG2', cx: 20, cy: 30, r: 8 },
-  { stateId: 'OG3', cx: 42, cy: 30, r: 8 },
-  { stateId: 'OEDEMA', cx: 31, cy: 30, r: 4 }
+// 2) Oligodendroglioma grading: OG-II and OG-III
+buildCase('samples/tumor_grading.csv', 7, { noise: 0.35, lesions: [
+  { stateId: 'OG2', cx: 23, cy: 32, r: 8 },
+  { stateId: 'OG3', cx: 42, cy: 32, r: 8 },
+  { stateId: 'OEDEMA', cx: 32.5, cy: 32, r: 4 }
 ]});
 
-// 3) MS case with active / chronic active / chronic lesion
-buildCase('samples/ms_case.csv', 99, { noise: 0.3, cells: [
-  { stateId: 'WM', cx: 0, cy: 0, r: 200 },
-  { stateId: 'MS_ACTIVE', cx: 18, cy: 20, r: 7 },
-  { stateId: 'MS_CHRONIC_ACTIVE', cx: 38, cy: 22, r: 6 },
-  { stateId: 'MS_CHRONIC', cx: 28, cy: 42, r: 8 },
-  { stateId: 'GM', cx: 50, cy: 48, r: 6 }
+// 3) Meningioma (dural-based) + reactive edema
+buildCase('samples/meningioma_case.csv', 2026, { noise: 0.35, lesions: [
+  { stateId: 'OEDEMA', cx: 50, cy: 32, r: 11 },
+  { stateId: 'MENINGIOMA', cx: 54, cy: 32, r: 7 }
 ]});
+
+// 4) MS with active / chronic active / chronic lesions
+buildCase('samples/ms_case.csv', 99, { noise: 0.3, lesions: [
+  { stateId: 'MS_ACTIVE', cx: 20, cy: 24, r: 5 },
+  { stateId: 'MS_CHRONIC_ACTIVE', cx: 43, cy: 23, r: 6 },
+  { stateId: 'MS_CHRONIC', cx: 30, cy: 44, r: 7 },
+  { stateId: 'MS_CHRONIC', cx: 20, cy: 40, r: 4 },
+  { stateId: 'MS_ACTIVE', cx: 44, cy: 41, r: 4 }
+]});
+
+// 5) Healthy control (WM + GM + CSF only)
+buildCase('samples/healthy_control.csv', 1, { noise: 0.3, lesions: [] });
