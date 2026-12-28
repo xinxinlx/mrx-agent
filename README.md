@@ -26,7 +26,15 @@ python3 -m http.server 8000   # 或任意静态服务器
 # 打开 http://localhost:8000
 ```
 
-## 部署到 GitHub Pages
+## 在线访问
+
+已部署到 GitHub Pages：**https://xinxinlx.github.io/mrx-agent/**
+
+仓库：https://github.com/xinxinlx/mrx-agent
+
+部署方式为 main 分支根目录直接发布（纯静态，无构建步骤）。更新代码后执行 `git push` 即可自动重新发布。
+
+## 部署到自己的 GitHub Pages
 
 1. 在 GitHub 新建仓库（如 `mrx-agent`），把本目录推送到 `main` 分支：
 
@@ -36,8 +44,8 @@ python3 -m http.server 8000   # 或任意静态服务器
    git push -u origin main
    ```
 
-2. 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**。
-3. 推送后 `.github/workflows/pages.yml` 会自动部署，访问 `https://<你的用户名>.github.io/mrx-agent/`。
+2. 仓库 **Settings → Pages → Source** 选择 **Deploy from a branch**，分支选 `main`、目录 `/`，保存。
+3. 约 1 分钟后访问 `https://<你的用户名>.github.io/mrx-agent/`。
 
 ## 数据格式
 
