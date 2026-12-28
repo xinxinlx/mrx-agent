@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRx Agent · 多模态 MRI 智能体</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">MR<span>x</span></div>
+    <div>
+      <h1>MRx Agent <em>多模态 MRI 智能体</em></h1>
+      <p>Multiplexed MRI · 22 项定量生物标志物 · 组织状态指数 TSI</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <div class="seg" id="modeSeg" role="tablist" aria-label="分析模式">
+      <button data-mode="tumor" class="active">脑肿瘤</button>
+      <button data-mode="ms">多发性硬化 MS</button>
+    </div>
+    <a class="ghost" href="https://doi.org/10.1038/s41586-026-10475-x" target="_blank" rel="noopener">原论文</a>
+  </div>
+</header>
+
+<main>
+  <!-- 导入区 -->
+  <section class="panel import" id="importPanel">
+    <div class="dropzone" id="dropzone" tabindex="0">
+      <input type="file" id="fileInput" accept=".csv,.tsv,.txt,text/csv" hidden>
+      <div class="dz-icon">⇪</div>
+      <div class="dz-title">拖入 CSV / TSV，或 <button class="link" id="browseBtn">选择文件</button></div>
+      <div class="dz-sub">每行一个 ROI/体素，列名包含 NAA、Cr、Cho、mIn、Gln、Glu、GABA、GSH、Tau、NAAG、Lac 与 OEF、DBV、T2′、T2*、QSM、AWF、EWF、MWF、T1、T2、PD（可含 id/x/y/state 列）</div>
+      <div class="dz-samples">
+        <span>没有数据？加载示例：</span>
+        <button class="chip" data-sample="samples/tumor_case.csv">脑肿瘤病例（GBM + 水肿）</button>
+        <button class="chip" data-sample="samples/tumor_grading.csv">胶质瘤分级（OG-II / OG-III）</button>
+        <button class="chip" data-sample="samples/ms_case.csv">MS 病灶分期</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 智能体流水线 -->
+  <section class="panel" id="pipelinePanel" hidden>
+    <h2><span class="dot"></span>多智能体分析流水线</h2>
+    <div class="agents" id="agents"></div>
+  </section>
+
+  <!-- 结果 -->
+  <section id="results" hidden>
+    <div class="summary-grid" id="summaryGrid"></div>
+
+    <div class="two-col">
+      <div class="panel">
+        <h2>生物标志物雷达图 <small>（z-score，相对健康白质）</small></h2>
+        <div id="radarWrap" class="chart-wrap"></div>
+        <div class="legend" id="radarLegend"></div>
+      </div>
+      <div class="panel">
+        <h2>组织状态组成</h2>
+        <div class="stackbar" id="compBar"></div>
+        <div class="comp-list" id="compList"></div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel">
+        <h2>病理生理过程评分</h2>
+        <div class="process-list" id="processList"></div>
+      </div>
+      <div class="panel">
+        <h2>空间分布 <small>（按组织状态着色）</small></h2>
+        <div id="scatterWrap" class="chart-wrap"></div>
+        <p class="hint" id="scatterHint"></p>
+      </div>
+    </div>
+
+    <div class="panel" id="msPanel" hidden>
+      <h2>MS 病灶分期对比</h2>
+      <div id="msTable"></div>
+    </div>
+
+    <div class="panel">
+      <h2>生物标志物定量表</h2>
+      <div class="table-scroll"><table id="bioTable"></table></div>
+    </div>
+
+    <div class="panel">
+      <h2>逐 ROI 分类结果</h2>
+      <div class="table-scroll"><table id="roiTable"></table></div>
+    </div>
+
+    <div class="panel report">
+      <h2>结构化报告</h2>
+      <pre id="reportText"></pre>
+      <div class="report-actions">
+        <button class="primary" id="downloadJson">下载分析 JSON</button>
+        <button id="downloadMd">下载报告 Markdown</button>
+        <button id="printBtn">打印 / 导出 PDF</button>
+        <button id="copyMd">复制报告</button>
+      </div>
+    </div>
+
+    <p class="disclaimer">本工具基于论文方法学做示意性实现：参考值与组织状态谱为文献近似值，仅用于科研演示，不能替代临床诊断。</p>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+<script src="mrx-data.js"></script>
+<script src="mrx-engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
