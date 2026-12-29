@@ -1,0 +1,1170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>肝脏多模态 MRI · 概念短片</title>
+<style>
+  :root{ --bg:#05070f; --panel:#0c1226; --line:#1d2748; --text:#e8ecf7; --muted:#8b95b8; --gold:#f4c566; --cyan:#4fd8ff; }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:radial-gradient(1200px 800px at 50% -10%, #0e1633 0%, var(--bg) 60%);color:var(--text);font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;}
+  .wrap{max-width:1280px;margin:0 auto;padding:26px 20px 60px}
+  header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+  h1{font-size:22px;font-weight:600;letter-spacing:.06em;margin:0}
+  h1 span{color:var(--gold)}
+  .sub{color:var(--muted);font-size:13px;letter-spacing:.04em}
+  .stage{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.55);background:#000}
+  canvas{display:block;width:100%;height:auto;aspect-ratio:16/9}
+  .controls{display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
+  button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 14px;font-size:14px;cursor:pointer;transition:.15s}
+  button:hover{border-color:#3c4d8a;background:#111a38}
+  button.primary{background:linear-gradient(180deg,#213064,#18224a);border-color:#3b4f9a}
+  button.rec.on{background:#4a1620;border-color:#b93b52;color:#ffd9df}
+  button:disabled{opacity:.45;cursor:default}
+  input[type=range]{flex:1;min-width:200px;accent-color:var(--gold);height:4px}
+  .time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;min-width:92px;text-align:right}
+  .desc{margin-top:18px;color:var(--muted);font-size:13px;line-height:1.8}
+  .desc b{color:var(--text);font-weight:600}
+  .tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin-right:6px;font-size:12px;color:#aab4d6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>肝脏多模态 MRI <span>· 从看图，到读数字</span></h1>
+    <div class="sub">大连医科大学附属第一医院 · 放射科 · 刘爱连主任团队（概念短片）</div>
+  </header>
+  <div class="stage">
+    <canvas id="film" width="1920" height="1080"></canvas>
+  </div>
+  <div class="controls">
+    <button id="btnPlay" class="primary">▶ 播放</button>
+    <button id="btnRestart">↺ 重播</button>
+    <input id="scrub" type="range" min="0" max="93" step="0.01" value="0">
+    <span class="time" id="timeLabel">00:00 / 01:33</span>
+    <button id="btnSub">字幕：开</button>
+    <button id="btnMusic">音乐：开</button>
+    <button id="btnRec" class="rec">⏺ 录制 WebM</button>
+    <button id="btnFull">⛶ 全屏</button>
+  </div>
+  <div class="desc">
+    <span class="tag">93 秒</span><span class="tag">16:9 · 1920×1080</span><span class="tag">中文旁白 + 字幕</span>
+    <p>本片依据 MRx 多模态 MRI 的定量影像思路改编为肝脏场景：形态、扩散、血流增强、脂肪（PDFF）、铁沉积（R2*）、硬度（kPa）、肝胆特异期摄取，七类参数一次采集、全肝定量。片中第 4–7 镜出现的数值与分类标签为<b>示意数据</b>，正式对外使用前请替换为团队真实临床数据；片尾标注“科研进展 · 非临床诊断”。点击“录制 WebM”可把整段 93 秒连旁白录成视频文件。</p>
+  </div>
+</div>
+<script>
+(() => {
+'use strict';
+const W = 1920, H = 1080, TOTAL = 93;
+const cv = document.getElementById('film');
+const ctx = cv.getContext('2d');
+
+/* ---------- helpers ---------- */
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp = (a,b,t)=>a+(b-a)*t;
+const ease = t=>{ t=clamp(t,0,1); return t<0.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2; };
+const easeOut = t=>{ t=clamp(t,0,1); return 1-Math.pow(1-t,3); };
+const easeIn = t=>{ t=clamp(t,0,1); return t*t*t; };
+function rng(seed){ let s=(seed>>>0)||1; return ()=>{ s=(s*1664525+1013904223)>>>0; return s/4294967296; }; }
+const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
+const C = { gold:'#f4c566', magenta:'#ff5a86', cyan:'#4fd8ff', green:'#5fe3a6', amber:'#ffb347', orange:'#ff7a45', violet:'#a98bff', warm:'#fff3de', ink:'#050814' };
+const gray = v => { const c=clamp(Math.round(v*255),0,255); return `rgb(${c},${c},${Math.min(255,c+6)})`; };
+
+function splineClosed(c, pts){
+  const n = pts.length;
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for(let i=0;i<n;i++){
+    const p0=pts[(i-1+n)%n], p1=pts[i], p2=pts[(i+1)%n], p3=pts[(i+2)%n];
+    c.bezierCurveTo(p1[0]+(p2[0]-p0[0])/6, p1[1]+(p2[1]-p0[1])/6, p2[0]-(p3[0]-p1[0])/6, p2[1]-(p3[1]-p1[1])/6, p2[0], p2[1]);
+  }
+  c.closePath();
+}
+// Stylized axial liver contour in normalized coordinates
+const LIVER = [[-0.94,-0.10],[-0.72,-0.42],[-0.24,-0.54],[0.40,-0.55],[0.84,-0.40],[0.99,-0.04],[0.88,0.26],[0.60,0.48],[0.30,0.46],[0.08,0.30],[-0.12,0.20],[-0.32,0.36],[-0.58,0.42],[-0.82,0.28],[-0.96,0.06]];
+function liverPath(c, cx, cy, rx, ry){
+  ry = ry || rx*0.62; rx = rx || 1;
+  const pts = LIVER.map(([x,y])=>[cx+x*rx, cy+y*ry]);
+  splineClosed(c, pts);
+}
+
+/* Vessel tree (generated once, deterministic) */
+const VESSELS = (()=>{
+  const r = rng(11); const segs = [];
+  function grow(x,y,ang,len,w,depth){
+    if(depth>5 || len<0.02) return;
+    const ex=x+Math.cos(ang)*len, ey=y+Math.sin(ang)*len;
+    const px=-Math.sin(ang), py=Math.cos(ang);
+    const bend=(r()-0.5)*0.5*len;
+    segs.push({x,y,cx:x+Math.cos(ang)*len*0.5+px*bend, cy:y+Math.sin(ang)*len*0.5+py*bend, ex,ey, w, depth});
+    const n = depth<3 ? 2 : 1;
+    for(let i=0;i<n;i++){
+      const spread = (i===0? 1:-1) * (0.25 + r()*0.45);
+      grow(ex,ey, ang+spread, len*(0.62+r()*0.16), w*0.66, depth+1);
+    }
+  }
+  grow(0.10,0.28, Math.PI*1.02, 0.44, 9, 0);
+  grow(0.10,0.28, Math.PI*0.20, 0.40, 7, 0);
+  grow(0.10,0.28, Math.PI*0.62, 0.34, 6, 0);
+  return segs;
+})();
+function drawVessels(c, cx, cy, rx, ry, growth, color, baseWidth){
+  c.save();
+  c.lineCap='round'; c.lineJoin='round';
+  for(const s of VESSELS){
+    const f = clamp((growth - s.depth*0.13) / 0.2, 0, 1);
+    if(f<=0) continue;
+    const P = (t)=>{ const u=1-t; return [u*u*s.x+2*u*t*s.cx+t*t*s.ex, u*u*s.y+2*u*t*s.cy+t*t*s.ey]; };
+    c.beginPath();
+    const steps=14;
+    for(let i=0;i<=steps;i++){ const [px,py]=P(f*i/steps); const X=cx+px*rx, Y=cy+py*ry; i?c.lineTo(X,Y):c.moveTo(X,Y); }
+    c.strokeStyle=color;
+    c.lineWidth=Math.max(1, baseWidth * s.w * (1 - s.depth*0.12) / 9 * 2.2);
+    c.stroke();
+  }
+  c.restore();
+}
+
+/* ---------- grayscale MRI slice ---------- */
+const SEQ = [
+  { name:'T1WI',   liver:0.40, lesion:0.82, bg:'#05070c', brightVessel:true,  brightLesion:false },
+  { name:'T2WI',   liver:0.30, lesion:0.95, bg:'#04060a', brightVessel:false, brightLesion:true  },
+  { name:'DWI',    liver:0.14, lesion:1.00, bg:'#010204', brightVessel:false, brightLesion:true  },
+  { name:'动脉期', liver:0.34, lesion:0.78, bg:'#05070c', brightVessel:true,  brightLesion:true  },
+  { name:'门脉期', liver:0.54, lesion:0.72, bg:'#05070c', brightVessel:true,  brightLesion:false },
+];
+function drawSlicePanel(x, y, w, h, seqIdx, opts={}){
+  const seq = SEQ[seqIdx % SEQ.length];
+  const rnd = rng(100 + seqIdx*7 + (opts.seed||0));
+  ctx.save();
+  ctx.fillStyle = '#060910'; ctx.fillRect(x,y,w,h);
+  const ix=x+w*0.045, iy=y+h*0.06, iw=w*0.91, ih=h*0.85;
+  ctx.save(); ctx.beginPath(); ctx.rect(ix,iy,iw,ih); ctx.clip();
+  ctx.fillStyle = seq.bg; ctx.fillRect(ix,iy,iw,ih);
+  const cx=ix+iw*0.5, cy=iy+ih*0.52, R=ih*0.46;
+  // body outline
+  ctx.strokeStyle='rgba(120,140,175,0.35)'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.ellipse(cx, cy, R*1.06, R*0.90, 0, 0, Math.PI*2); ctx.stroke();
+  ctx.fillStyle='rgba(40,50,70,0.35)'; ctx.fill();
+  // spine hint
+  ctx.fillStyle='rgba(190,200,220,0.22)';
+  ctx.beginPath(); ctx.ellipse(cx, cy+R*0.72, R*0.09, R*0.07, 0, 0, Math.PI*2); ctx.fill();
+  // liver
+  ctx.save(); liverPath(ctx, cx - R*0.04, cy - R*0.02, R*0.80, R*0.50); ctx.clip();
+  const g = ctx.createRadialGradient(cx-R*0.3, cy-R*0.2, R*0.1, cx, cy, R*0.9);
+  g.addColorStop(0, gray(seq.liver+0.07)); g.addColorStop(1, gray(seq.liver-0.06));
+  ctx.fillStyle = g; ctx.fillRect(ix,iy,iw,ih);
+  if(seqIdx!==2){ // mottled texture
+    for(let i=0;i<26;i++){
+      const bx=cx+(rnd()-0.5)*R*1.5, by=cy+(rnd()-0.5)*R*0.8;
+      ctx.fillStyle = `rgba(${rnd()<0.5?0:255},${rnd()<0.5?0:255},255,${0.02+rnd()*0.035})`;
+      ctx.beginPath(); ctx.ellipse(bx,by, R*(0.05+rnd()*0.12), R*(0.04+rnd()*0.08), rnd()*3, 0, Math.PI*2); ctx.fill();
+    }
+    // vessels (dark or bright)
+    const vr = rng(31 + (opts.seed||0));
+    for(let i=0;i<7;i++){
+      const sx=cx-R*0.1 + (vr()-0.5)*R*0.4, sy=cy+R*0.25;
+      const ex=sx+(vr()-0.5)*R*1.1, ey=cy-R*0.5*vr();
+      ctx.strokeStyle = seq.brightVessel ? gray(clamp(seq.liver+0.30,0,1)) : 'rgba(8,10,16,0.8)';
+      ctx.lineWidth = 2 + vr()*5; ctx.lineCap='round';
+      ctx.beginPath(); ctx.moveTo(sx,sy);
+      ctx.quadraticCurveTo((sx+ex)/2+(vr()-0.5)*R*0.3, (sy+ey)/2, ex, ey); ctx.stroke();
+    }
+  }
+  // lesion
+  if(opts.lesion){
+    const lx = cx + R*0.30, ly = cy - R*0.06, lr = R*0.085;
+    const lg = ctx.createRadialGradient(lx,ly,0,lx,ly,lr*1.3);
+    const lv = seq.brightLesion ? 1 : 0.25;
+    lg.addColorStop(0, gray(lerp(seq.liver, lv, 0.92)));
+    lg.addColorStop(0.75, gray(lerp(seq.liver, lv, 0.6)));
+    lg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(lx,ly,lr*1.5,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+  // noise
+  for(let i=0;i<160;i++){
+    ctx.fillStyle = `rgba(255,255,255,${rnd()*0.03})`;
+    ctx.fillRect(ix+rnd()*iw, iy+rnd()*ih, 2, 2);
+  }
+  ctx.restore();
+  // bezel + label
+  ctx.strokeStyle='rgba(90,110,160,0.35)'; ctx.lineWidth=2; ctx.strokeRect(x+1,y+1,w-2,h-2);
+  ctx.font = `600 ${Math.round(h*0.045)}px ${FONT}`;
+  ctx.fillStyle = 'rgba(230,238,255,0.92)';
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillText(seq.name, ix+w*0.012, iy+h*0.028);
+  ctx.textAlign='right';
+  ctx.fillStyle='rgba(160,175,210,0.75)'; ctx.font = `500 ${Math.round(h*0.032)}px ${FONT}`;
+  ctx.fillText('肝脏 MRI · 横断位', ix+iw-w*0.012, iy+h*0.034);
+  ctx.restore();
+}
+
+/* ---------- doctor silhouette (back view) ---------- */
+function drawDoctor(c, cx, baseY, s, opts={}){
+  c.save();
+  // handle/light
+  const g = c.createRadialGradient(cx, baseY - s*1.2, s*0.2, cx, baseY - s*1.0, s*2.2);
+  g.addColorStop(0, 'rgba(120,150,220,0.16)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle=g; c.fillRect(cx-s*2.4, baseY-s*2.6, s*4.8, s*2.8);
+  // body
+  c.fillStyle='#060a16';
+  c.beginPath();
+  c.moveTo(cx-s*1.05, baseY);
+  c.bezierCurveTo(cx-s*1.0, baseY-s*0.78, cx-s*0.5, baseY-s*0.86, cx-s*0.28, baseY-s*0.9);
+  c.lineTo(cx-s*0.22, baseY-s*1.04);
+  c.bezierCurveTo(cx-s*0.2, baseY-s*1.34, cx+s*0.2, baseY-s*1.34, cx+s*0.22, baseY-s*1.04);
+  c.lineTo(cx+s*0.28, baseY-s*0.9);
+  c.bezierCurveTo(cx+s*0.5, baseY-s*0.86, cx+s*1.0, baseY-s*0.78, cx+s*1.05, baseY);
+  c.closePath(); c.fill();
+  // head
+  c.beginPath(); c.ellipse(cx, baseY-s*1.24, s*0.235, s*0.27, 0, 0, Math.PI*2); c.fill();
+  // rim light
+  c.strokeStyle='rgba(140,170,240,0.35)'; c.lineWidth = Math.max(1.5, s*0.02);
+  c.beginPath(); c.ellipse(cx, baseY-s*1.24, s*0.235, s*0.27, 0, Math.PI*1.05, Math.PI*1.95); c.stroke();
+  if(opts.chair){
+    c.fillStyle='#070b18';
+    c.beginPath();
+    c.roundRect(cx-s*0.82, baseY-s*1.55, s*1.64, s*1.56, s*0.22);
+    c.fill();
+    // cut out body front? keep simple: chair behind head already covered by order
+  }
+  c.restore();
+}
+
+/* ---------- scene 1: reading room ---------- */
+function scene1(lt, dur){
+  // background room
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#070c1c'); g.addColorStop(0.7,'#050810'); g.addColorStop(1,'#03050b');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  // ambient glow
+  const rg = ctx.createRadialGradient(960, 380, 50, 960, 380, 900);
+  rg.addColorStop(0,'rgba(70,110,200,0.20)'); rg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle = rg; ctx.fillRect(0,0,W,H);
+
+  const seqIdx = Math.floor(lt / 0.62) % SEQ.length;
+  // monitors: left, center, right
+  const mons = [
+    {x:110, y:250, w:400, h:250},
+    {x:540, y:110, w:840, h:480},
+    {x:1410, y:250, w:400, h:250},
+  ];
+  mons.forEach((m,i)=>{
+    // glow behind
+    const gg = ctx.createRadialGradient(m.x+m.w/2, m.y+m.h/2, 10, m.x+m.w/2, m.y+m.h/2, m.w*0.7);
+    gg.addColorStop(0,'rgba(90,130,220,0.18)'); gg.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=gg; ctx.fillRect(m.x-m.w*0.2, m.y-m.h*0.3, m.w*1.4, m.h*1.6);
+    drawSlicePanel(m.x, m.y, m.w, m.h, seqIdx + i, {seed: i*13, lesion: i!==0 || lt>4});
+  });
+  // desk
+  ctx.fillStyle='#04060c'; ctx.fillRect(0, 690, W, 70);
+  ctx.fillStyle='rgba(80,110,190,0.18)'; ctx.fillRect(0, 690, W, 2);
+  // doctor silhouette (seated, back view)
+  drawDoctor(ctx, 760, 1140, 250);
+  // mouse cursor glints on center monitor
+  const cx = 1180 + Math.sin(lt*1.3)*70, cy = 520 + Math.cos(lt*0.9)*16;
+  ctx.save();
+  ctx.fillStyle='rgba(255,255,255,0.85)';
+  ctx.beginPath(); ctx.moveTo(cx,cy); ctx.lineTo(cx+16,cy+12); ctx.lineTo(cx+7,cy+14); ctx.lineTo(cx+4,cy+23); ctx.closePath(); ctx.fill();
+  const pr = (lt % 1.24)/1.24;
+  ctx.strokeStyle=`rgba(120,180,255,${0.5*(1-pr)})`; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(cx+6,cy+10, 8+pr*26, 0, Math.PI*2); ctx.stroke();
+  ctx.restore();
+  // top caption
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.font = `500 30px ${FONT}`;
+  ctx.fillStyle='rgba(160,175,215,0.85)';
+  ctx.fillText('阅片室 · 肝脏 MRI 常规阅片', 110, 60);
+  ctx.fillStyle='rgba(140,155,200,0.7)';
+  ctx.font = `400 24px ${FONT}`;
+  ctx.fillText('每换一个序列，都要等一次扫描', 110, 104);
+}
+
+/* ---------- scene 2: data to glowing liver ---------- */
+const PARTICLES = (()=>{ const r=rng(77); const a=[]; for(let i=0;i<420;i++){ a.push({t:r(), a:r()*Math.PI*2, rad:0.3+r()*1.0, sp:0.5+r()*0.8, sz:1+r()*2.4}); } return a; })();
+function scene2(lt, dur){
+  ctx.fillStyle='#03050c'; ctx.fillRect(0,0,W,H);
+  const cx=1080, cy=520, rx=380, ry=236;
+  // scanner bore at left
+  const boreA = clamp(1 - lt/2.2, 0, 1);
+  if(boreA>0){
+    ctx.save(); ctx.globalAlpha = boreA;
+    for(let i=0;i<4;i++){
+      ctx.strokeStyle=`rgba(120,170,255,${0.35-i*0.07})`; ctx.lineWidth=6-i;
+      ctx.beginPath(); ctx.ellipse(120, cy, 90-i*16, 250-i*44, 0, 0, Math.PI*2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // light point
+  const lp = easeOut(clamp(lt/0.9,0,1));
+  if(lt>0.15){
+    const g = ctx.createRadialGradient(120,cy,0,120,cy, 120*lp+30);
+    g.addColorStop(0,'rgba(255,255,255,0.95)'); g.addColorStop(0.25,'rgba(120,200,255,0.5)'); g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(120,cy, 130*lp+30, 0, Math.PI*2); ctx.fill();
+  }
+  // particle stream (after 0.6s)
+  const pIn = clamp((lt-0.4)/1.2, 0, 1);
+  if(pIn>0){
+    for(const p of PARTICLES){
+      const ph = (p.t + lt*p.sp*0.16) % 1;
+      const startX = 120, startY = cy + Math.sin(p.a)*p.rad*160;
+      const tx = cx + Math.cos(p.a)*rx*0.9*p.rad*0.8;
+      const ty = cy + Math.sin(p.a)*ry*0.9*p.rad*0.8;
+      const e = ease(ph);
+      const x = lerp(startX, tx, e) + Math.sin(p.a*3+lt*2)*18*(1-e);
+      const y = lerp(startY, ty, e) + Math.cos(p.a*2+lt*1.6)*18*(1-e);
+      const fade = Math.sin(ph*Math.PI);
+      ctx.fillStyle = `rgba(${p.t>0.5?255:140}, ${p.t>0.5?200:210}, 255, ${0.55*fade*pIn})`;
+      ctx.beginPath(); ctx.arc(x,y,p.sz*(0.6+fade*0.8),0,Math.PI*2); ctx.fill();
+    }
+  }
+  // liver glow
+  const la = ease(clamp((lt-2.0)/2.6, 0, 1));
+  if(la>0){
+    ctx.save();
+    const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, rx*1.35);
+    g.addColorStop(0,'rgba(80,150,255,0.28)'); g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g; ctx.fillRect(cx-rx*1.6, cy-ry*1.8, rx*3.2, ry*3.6);
+    // body
+    liverPath(ctx, cx, cy, rx, ry);
+    const lg = ctx.createLinearGradient(cx-rx, cy-ry, cx+rx, cy+ry);
+    lg.addColorStop(0, `rgba(110,190,255,${0.26*la})`);
+    lg.addColorStop(0.5, `rgba(160,220,255,${0.14*la})`);
+    lg.addColorStop(1, `rgba(90,140,255,${0.24*la})`);
+    ctx.fillStyle = lg; ctx.fill();
+    ctx.strokeStyle = `rgba(150,215,255,${0.85*la})`; ctx.lineWidth = 3; ctx.stroke();
+    // vessels gold
+    ctx.save(); liverPath(ctx, cx, cy, rx, ry); ctx.clip();
+    ctx.shadowColor = 'rgba(255,200,90,0.9)'; ctx.shadowBlur = 18;
+    const growth = ease(clamp((lt-3.4)/4.6, 0, 1));
+    drawVessels(ctx, cx, cy, rx, ry, growth, `rgba(255,206,110,${0.95*la})`, 9);
+    ctx.restore();
+    ctx.restore();
+  }
+  // caption
+  const ca = ease(clamp((lt-1.2)/1.0,0,1));
+  ctx.save(); ctx.globalAlpha=ca;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font = `500 28px ${FONT}`; ctx.fillStyle='rgba(170,185,225,0.85)';
+  ctx.fillText('一次扫描 · 数据汇聚', cx, 118);
+  ctx.restore();
+}
+
+/* ---------- scene 3: 7-layer exploded view ---------- */
+const LAYERS = [
+  {name:'形态结构', sub:'T1WI · T2WI · DWI', color:'#fff3de'},
+  {name:'扩散', sub:'ADC · DWI', color:C.violet},
+  {name:'血流增强', sub:'Ktrans · 动态增强', color:C.magenta},
+  {name:'脂肪定量', sub:'PDFF', color:C.amber},
+  {name:'铁沉积', sub:'R2*', color:C.orange},
+  {name:'纤维化硬度', sub:'kPa', color:C.green},
+  {name:'肝胆特异期', sub:'摄取功能', color:C.cyan},
+];
+function scene3(lt, dur){
+  const bg = ctx.createRadialGradient(960, 460, 60, 960, 460, 1100);
+  bg.addColorStop(0,'#0d1636'); bg.addColorStop(1,'#04060f');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // ambient stars
+  const sr = rng(5);
+  for(let i=0;i<70;i++){ ctx.fillStyle=`rgba(160,190,255,${0.05+sr()*0.12})`; ctx.fillRect(sr()*W, sr()*H, 2, 2); }
+
+  const spread = ease(clamp((lt-0.6)/2.6, 0, 1));
+  const cx = 960, cy = 470, rx = 300, ry = 186, gap = 86;
+  const appear = ease(clamp(lt/0.8, 0, 1));
+  const tCenter = (LAYERS.length-1)/2;
+
+  // scan line position (sweeps down repeatedly)
+  const sweep = ((lt - 3.2) % 3.6) / 3.6;
+  const sweepOn = lt > 3.0;
+  const sweepY = lerp(cy - 7*gap*spread - ry - 20, cy + 7*gap*spread + ry + 20, ease(sweep));
+
+  // draw layers back-to-front (top to bottom)
+  for(let i=0;i<LAYERS.length;i++){
+    const L = LAYERS[i];
+    const yOff = (i - tCenter) * gap * spread;
+    const y = cy + yOff;
+    const appearI = ease(clamp((lt - 0.2 - i*0.12)/0.8, 0, 1));
+    if(appearI<=0) continue;
+    // horizontal offset alternate for depth
+    const x = cx;
+    ctx.save();
+    ctx.globalAlpha = appear * appearI;
+    // shadow/glow
+    ctx.shadowColor = L.color; ctx.shadowBlur = 26;
+    liverPath(ctx, x, y, rx, ry);
+    const lg = ctx.createLinearGradient(x-rx, y-ry, x+rx, y+ry);
+    lg.addColorStop(0, hexA(L.color, 0.55));
+    lg.addColorStop(0.5, hexA(L.color, 0.30));
+    lg.addColorStop(1, hexA(L.color, 0.5));
+    ctx.fillStyle = lg; ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = hexA(L.color, 0.95); ctx.lineWidth = 2.5; ctx.stroke();
+    // inner texture: contour lines
+    ctx.save(); liverPath(ctx, x, y, rx, ry); ctx.clip();
+    ctx.strokeStyle = hexA(L.color, 0.22); ctx.lineWidth = 1.5;
+    for(let k=0;k<5;k++){
+      const sc = 0.85 - k*0.15;
+      liverPath(ctx, x, y, rx*sc, ry*sc); ctx.stroke();
+    }
+    // scan highlight band
+    if(sweepOn && Math.abs(sweepY - y) < ry*1.1){
+      const d = 1 - Math.abs(sweepY - y)/(ry*1.1);
+      ctx.fillStyle = `rgba(255,255,255,${0.35*Math.sin(d*Math.PI/2)})`;
+      ctx.fillRect(x-rx, sweepY-14, rx*2, 28);
+    }
+    ctx.restore();
+    ctx.restore();
+
+    // label
+    const side = i%2===0 ? -1 : 1;
+    const labelA = ease(clamp((lt - 1.4 - i*0.16)/0.7, 0, 1)) * appear;
+    if(labelA>0){
+      ctx.save(); ctx.globalAlpha = labelA;
+      const lx = x + side*(rx + 70);
+      const ly = y + (spread<0.05?0:0);
+      // connector line
+      ctx.strokeStyle = hexA(L.color, 0.8); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x + side*rx*0.98, y); ctx.lineTo(lx - side*30, y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + side*rx*0.98, y, 5, 0, Math.PI*2); ctx.fillStyle = L.color; ctx.fill();
+      ctx.textAlign = side<0 ? 'right' : 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `600 34px ${FONT}`;
+      ctx.fillStyle = '#f2f6ff';
+      ctx.fillText(L.name, lx - side*10, ly - 16);
+      ctx.font = `500 22px ${FONT}`;
+      ctx.fillStyle = hexA(L.color, 0.95);
+      ctx.fillText(L.sub, lx - side*10, ly + 22);
+      ctx.restore();
+    }
+  }
+  // bottom counter
+  const counterA = ease(clamp((lt-3.0)/0.8,0,1));
+  if(counterA>0){
+    ctx.save(); ctx.globalAlpha = counterA;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font = `500 26px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+    ctx.fillText('多参数图谱 · 同一次采集 · 全肝定量', 960, 1010);
+    ctx.restore();
+  }
+  // top caption
+  ctx.save(); ctx.globalAlpha = ease(clamp(lt/0.8,0,1));
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.font = `500 30px ${FONT}`; ctx.fillStyle='rgba(160,175,215,0.85)';
+  ctx.fillText('07 类定量图谱 · 一次采集', 110, 60);
+  ctx.restore();
+}
+function hexA(hex, a){
+  const h=hex.replace('#','');
+  const r=parseInt(h.slice(0,2),16), g=parseInt(h.slice(2,4),16), b=parseInt(h.slice(4,6),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+/* ---------- scene 4: nodule classification ---------- */
+function scene4(lt, dur){
+  const bg = ctx.createLinearGradient(0,0,W,H);
+  bg.addColorStop(0,'#070c1e'); bg.addColorStop(1,'#04060f');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // left: two conventional panels
+  const pa = ease(clamp(lt/0.6,0,1));
+  ctx.save(); ctx.globalAlpha = pa;
+  drawSlicePanel(70, 190, 420, 430, 1, {seed:3, lesion:true});   // patient A T2WI
+  drawSlicePanel(510, 190, 420, 430, 4, {seed:4, lesion:true});  // patient B portal
+  // patient tags + "?" marks
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font = `600 30px ${FONT}`; ctx.fillStyle='#e8ecf7';
+  ctx.fillText('患者 A', 280, 668); ctx.fillText('患者 B', 720, 668);
+  ctx.font = `500 24px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+  ctx.fillText('常规序列：看起来一样？', 500, 726);
+  // question marks
+  const qa = 0.5 + 0.5*Math.sin(lt*3);
+  ctx.font = `700 120px ${FONT}`; ctx.fillStyle = `rgba(255,210,110,${0.35+0.4*qa})`;
+  const lxA = 70 + 420*(0.045+0.91*(0.5+0.30*0.80*0.5)), lyA = 190 + 430*(0.06+0.85*(0.52-0.06*0.5));
+  ctx.fillText('？', 280, 405); ctx.fillText('？', 720, 405);
+  ctx.restore();
+
+  // divider
+  const da = ease(clamp((lt-1.4)/1.0, 0, 1));
+  if(da>0){
+    ctx.save(); ctx.globalAlpha = da;
+    ctx.fillStyle='rgba(110,140,230,0.5)'; ctx.fillRect(952, 150, 2, 740*da);
+    // right panel background
+    ctx.fillStyle='rgba(14,22,50,0.75)';
+    ctx.beginPath(); ctx.roundRect(985, 150, 870, 760, 18); ctx.fill();
+    ctx.strokeStyle='rgba(80,110,200,0.45)'; ctx.lineWidth=2; ctx.stroke();
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font = `600 28px ${FONT}`; ctx.fillStyle=C.cyan;
+    ctx.fillText('多参数智能体 · 联合判读', 1020, 178);
+    ctx.font = `400 22px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+    ctx.fillText('T2WI + DWI + ADC + 增强 + PDFF + R2* + 硬度 + 肝胆期', 1020, 220);
+    ctx.restore();
+  }
+  // right panel content reveal
+  const r1 = ease(clamp((lt-2.4)/1.0, 0, 1));
+  if(r1>0){
+    ctx.save(); ctx.globalAlpha = r1;
+    // liver outline with nodule target
+    const cx=1180, cy=480;
+    liverPath(ctx, cx, cy, 170, 108); ctx.fillStyle='rgba(90,130,255,0.16)'; ctx.fill();
+    ctx.strokeStyle='rgba(140,180,255,0.9)'; ctx.lineWidth=2.5; ctx.stroke();
+    // nodule hotspot
+    const pulse = 0.5+0.5*Math.sin(lt*4);
+    const nx = cx + 170*0.30, ny = cy - 108*0.06;
+    const halo = ctx.createRadialGradient(nx,ny,2,nx,ny,44);
+    halo.addColorStop(0,'rgba(255,110,130,1)'); halo.addColorStop(0.35,'rgba(255,170,90,0.8)'); halo.addColorStop(1,'rgba(255,120,80,0)');
+    ctx.fillStyle=halo; ctx.beginPath(); ctx.arc(nx,ny,44+pulse*8,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle=`rgba(255,220,160,${0.6+0.4*pulse})`; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(nx,ny,46+pulse*10,0,Math.PI*2); ctx.stroke();
+    ctx.fillStyle='rgba(230,238,255,0.9)'; ctx.font=`500 22px ${FONT}`; ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillText('目标结节', nx+58, ny);
+    // probability bars
+    const bars = [
+      {label:'良性 / 再生结节', v:0.08, color:'#5fe3a6'},
+      {label:'不典型增生结节', v:0.21, color:'#ffb347'},
+      {label:'肝细胞癌（HCC）', v:0.71, color:'#ff5a86'},
+    ];
+    const bx=1400, by=330, bw=380, bh=22;
+    bars.forEach((b,i)=>{
+      const g = ease(clamp((lt-3.6-i*0.25)/1.0,0,1));
+      const yy = by + i*74;
+      ctx.textAlign='left'; ctx.textBaseline='bottom';
+      ctx.font=`500 22px ${FONT}`; ctx.fillStyle='rgba(210,220,245,0.92)';
+      ctx.fillText(b.label, bx, yy-8);
+      ctx.fillStyle='rgba(60,80,130,0.5)'; ctx.beginPath(); ctx.roundRect(bx, yy, bw, bh, 11); ctx.fill();
+      ctx.fillStyle=b.color; ctx.beginPath(); ctx.roundRect(bx, yy, bw*b.v*g, bh, 11); ctx.fill();
+      ctx.textAlign='right'; ctx.textBaseline='bottom'; ctx.font=`600 22px ${FONT}`; ctx.fillStyle=b.color;
+      ctx.fillText((b.v*g*100).toFixed(0)+'%', bx+bw, yy-8);
+    });
+    ctx.restore();
+  }
+  // classification badge
+  const r2 = ease(clamp((lt-6.2)/0.9, 0, 1));
+  if(r2>0){
+    ctx.save(); ctx.globalAlpha=r2;
+    ctx.translate(0, (1-r2)*24);
+    ctx.fillStyle='rgba(255,90,134,0.14)';
+    ctx.beginPath(); ctx.roundRect(1020, 640, 560, 110, 16); ctx.fill();
+    ctx.strokeStyle='rgba(255,90,134,0.8)'; ctx.lineWidth=2; ctx.stroke();
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font=`400 20px ${FONT}`; ctx.fillStyle='rgba(200,210,240,0.8)';
+    ctx.fillText('智能体判读（示意）', 1050, 660);
+    ctx.font=`700 40px ${FONT}`; ctx.fillStyle='#ffd7e2';
+    ctx.fillText('高危结节 · LI-RADS 5 类', 1050, 692);
+    ctx.restore();
+  }
+  // confidence dial
+  const r3 = ease(clamp((lt-7.4)/0.9,0,1));
+  if(r3>0){
+    ctx.save(); ctx.globalAlpha=r3;
+    const dx=1700, dy=696, R=62;
+    ctx.lineWidth=10; ctx.strokeStyle='rgba(60,80,130,0.6)';
+    ctx.beginPath(); ctx.arc(dx,dy,R, Math.PI*0.75, Math.PI*2.25); ctx.stroke();
+    ctx.strokeStyle=C.cyan;
+    ctx.beginPath(); ctx.arc(dx,dy,R, Math.PI*0.75, Math.PI*0.75 + Math.PI*1.5*0.87*r3); ctx.stroke();
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`700 34px ${FONT}`; ctx.fillStyle='#e8f6ff';
+    ctx.fillText((0.87*r3).toFixed(2), dx, dy-4);
+    ctx.font=`400 18px ${FONT}`; ctx.fillStyle='rgba(160,175,215,0.9)';
+    ctx.fillText('置信度', dx, dy+28);
+    ctx.restore();
+  }
+  cornerTag('示意画面 · 非临床诊断', lt);
+}
+
+/* ---------- scene 5: three gauges ---------- */
+function scene5(lt, dur){
+  const bg = ctx.createRadialGradient(960, 520, 80, 960, 520, 1100);
+  bg.addColorStop(0,'#0c1430'); bg.addColorStop(1,'#04060f');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // faint liver silhouettes behind
+  ctx.save();
+  const ghosts = [ {x:400, c:C.amber}, {x:960, c:C.orange}, {x:1520, c:C.green} ];
+  ghosts.forEach((gh,i)=>{
+    ctx.save();
+    liverPath(ctx, gh.x, 760, 230, 142);
+    ctx.fillStyle = hexA(gh.c, 0.06); ctx.fill();
+    ctx.restore();
+  });
+  ctx.restore();
+  const gauges = [
+    {x:420, label:'脂肪含量 · PDFF', unit:'%', val:22.4, max:40, color:C.amber, colorName:'脂肪肝', sub:'肝脏质子密度脂肪分数'},
+    {x:960, label:'铁沉积 · R2*', unit:'/s', val:68, max:120, color:C.orange, colorName:'铁过载', sub:'肝铁浓度定量'},
+    {x:1520, label:'肝纤维化 · 肝脏硬度', unit:'kPa', val:8.6, max:20, color:C.green, colorName:'纤维化', sub:'MR 弹性成像'},
+  ];
+  gauges.forEach((g,i)=>{
+    const a = ease(clamp((lt - 0.4 - i*0.35)/0.8, 0, 1));
+    if(a<=0) return;
+    ctx.save(); ctx.globalAlpha = a;
+    const y=430, R=190;
+    const start = Math.PI*0.75, end = Math.PI*2.25, sweep=end-start;
+    // glow
+    const gg = ctx.createRadialGradient(g.x,y,10,g.x,y,R*1.6);
+    gg.addColorStop(0, hexA(g.color, 0.12)); gg.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=gg; ctx.fillRect(g.x-R*1.6, y-R*1.6, R*3.2, R*3.2);
+    // track
+    ctx.lineWidth=22; ctx.lineCap='round'; ctx.strokeStyle='rgba(60,80,130,0.5)';
+    ctx.beginPath(); ctx.arc(g.x,y,R, start, end); ctx.stroke();
+    // ticks
+    for(let k=0;k<=10;k++){
+      const ang = start + sweep*k/10;
+      const x1=g.x+Math.cos(ang)*(R+24), y1=y+Math.sin(ang)*(R+24);
+      const x2=g.x+Math.cos(ang)*(R+36), y2=y+Math.sin(ang)*(R+36);
+      ctx.strokeStyle='rgba(140,160,210,0.5)'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    }
+    // value arc
+    const frac = clamp(g.val/g.max, 0, 1) * ease(clamp((lt - 1.2 - i*0.35)/2.2, 0, 1));
+    ctx.strokeStyle = g.color; ctx.lineWidth=22;
+    ctx.shadowColor = g.color; ctx.shadowBlur = 18;
+    ctx.beginPath(); ctx.arc(g.x,y,R, start, start + sweep*frac); ctx.stroke();
+    ctx.shadowBlur = 0;
+    // needle dot
+    const ang = start + sweep*frac;
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(g.x+Math.cos(ang)*R, y+Math.sin(ang)*R, 12, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = g.color; ctx.lineWidth=4; ctx.beginPath(); ctx.arc(g.x+Math.cos(ang)*R, y+Math.sin(ang)*R, 18, 0, Math.PI*2); ctx.stroke();
+    // value
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`700 96px ${FONT}`; ctx.fillStyle='#f4f7ff';
+    ctx.fillText(g.val.toFixed(1), g.x, y-2);
+    ctx.font=`500 34px ${FONT}`; ctx.fillStyle=g.color;
+    ctx.fillText(g.unit, g.x, y+62);
+    // labels
+    ctx.font=`600 34px ${FONT}`; ctx.fillStyle='#e8ecf7';
+    ctx.fillText(g.label, g.x, y+R+92);
+    ctx.font=`400 24px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+    ctx.fillText(g.sub, g.x, y+R+140);
+    ctx.restore();
+  });
+  // bottom strip
+  const ba = ease(clamp((lt-3.4)/0.8,0,1));
+  if(ba>0){
+    ctx.save(); ctx.globalAlpha=ba;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`500 30px ${FONT}`; ctx.fillStyle='rgba(180,195,230,0.92)';
+    ctx.fillText('无创 · 无需穿刺 · 一次扫描全部量化', 960, 990);
+    ctx.restore();
+  }
+  cornerTag('示意值 · 非临床诊断', lt);
+}
+
+/* ---------- scene 6: treatment response ---------- */
+function scene6(lt, dur){
+  const bg = ctx.createLinearGradient(0,0,W,H);
+  bg.addColorStop(0,'#070c1e'); bg.addColorStop(1,'#04060f');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // left: pre-treatment
+  drawSlicePanel(90, 190, 470, 500, 3, {seed:7, lesion:true});
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font=`600 30px ${FONT}`; ctx.fillStyle='#e8ecf7';
+  ctx.fillText('治疗前', 325, 728);
+  ctx.font=`400 22px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+  ctx.fillText('动脉期 · 病灶强化', 325, 766);
+  // right: post-treatment with segmentation
+  const ra = ease(clamp((lt-0.8)/0.8,0,1));
+  ctx.save(); ctx.globalAlpha = ra;
+  drawSlicePanel(620, 190, 470, 500, 4, {seed:8, lesion:true});
+  // segmentation overlay on lesion area
+  const scx = 620 + 470*(0.045+0.91*(0.5+0.30*0.80*0.5));
+  const scy = 190 + 500*(0.06+0.85*(0.52-0.06*0.5));
+  const sa = ease(clamp((lt-2.0)/1.0,0,1));
+  const wipe = ease(clamp((lt-1.6)/2.6,0,1)); // reveal left→right
+  ctx.save();
+  ctx.beginPath(); ctx.rect(scx-110, scy-110, 220*wipe, 220); ctx.clip();
+  // necrosis (blue-violet) larger
+  let g1 = ctx.createRadialGradient(scx-16, scy+6, 4, scx-16, scy+6, 68);
+  g1.addColorStop(0, `rgba(150,140,255,${0.75*sa})`); g1.addColorStop(1, 'rgba(120,120,255,0)');
+  ctx.fillStyle=g1; ctx.beginPath(); ctx.arc(scx-16, scy+6, 70, 0, Math.PI*2); ctx.fill();
+  // residual active (orange-red) crescent
+  let g2 = ctx.createRadialGradient(scx+22, scy-14, 2, scx+22, scy-14, 34);
+  g2.addColorStop(0, `rgba(255,110,80,${0.95*sa})`); g2.addColorStop(1, 'rgba(255,110,80,0)');
+  ctx.fillStyle=g2; ctx.beginPath(); ctx.arc(scx+22, scy-14, 36, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+  // contour outline
+  ctx.strokeStyle = `rgba(255,255,255,${0.75*sa})`; ctx.lineWidth=2; ctx.setLineDash([6,5]);
+  ctx.beginPath(); ctx.arc(scx, scy, 60, 0, Math.PI*2); ctx.stroke(); ctx.setLineDash([]);
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha = ra;
+  ctx.font=`600 30px ${FONT}`; ctx.fillStyle='#e8ecf7';
+  ctx.fillText('治疗后', 855, 728);
+  ctx.font=`400 22px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)';
+  ctx.fillText('自动分割 · 活性评估', 855, 766);
+  // legend
+  ctx.textAlign='left'; ctx.font=`400 22px ${FONT}`;
+  ctx.fillStyle=C.violet; ctx.fillText('● 坏死区', 640, 822);
+  ctx.fillStyle=C.orange; ctx.fillText('● 残留活性区', 760, 822);
+  ctx.restore();
+
+  // right: trend chart
+  const ca = ease(clamp((lt-2.6)/0.9,0,1));
+  if(ca>0){
+    ctx.save(); ctx.globalAlpha=ca;
+    ctx.fillStyle='rgba(14,22,50,0.75)';
+    ctx.beginPath(); ctx.roundRect(1130, 190, 700, 610, 18); ctx.fill();
+    ctx.strokeStyle='rgba(80,110,200,0.45)'; ctx.lineWidth=2; ctx.stroke();
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font=`600 28px ${FONT}`; ctx.fillStyle=C.cyan;
+    ctx.fillText('病灶活性体积趋势（示意）', 1170, 222);
+    // axes
+    const ax=1210, ay=330, aw=560, ah=350;
+    ctx.strokeStyle='rgba(120,150,220,0.35)'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax, ay+ah); ctx.lineTo(ax+aw, ay+ah); ctx.stroke();
+    // y ticks
+    ctx.font=`400 20px ${FONT}`; ctx.fillStyle='rgba(150,165,205,0.9)'; ctx.textAlign='right'; ctx.textBaseline='middle';
+    ['100%','75%','50%','25%','0%'].forEach((s,i)=>{
+      const y = ay + ah*i/4;
+      ctx.fillText(s, ax-14, y);
+      ctx.strokeStyle='rgba(90,110,170,0.18)'; ctx.beginPath(); ctx.moveTo(ax,y); ctx.lineTo(ax+aw,y); ctx.stroke();
+    });
+    // x labels
+    ctx.textAlign='center'; ctx.textBaseline='top';
+    const xs=['基线','4 周','8 周','12 周'];
+    xs.forEach((s,i)=> ctx.fillText(s, ax + aw*i/3, ay+ah+16));
+    // curve
+    const pts = [1.0, 0.78, 0.38, 0.18];
+    const prog = ease(clamp((lt-3.4)/3.4, 0, 1)) * (xs.length-1);
+    const C0 = '#ff6b4a';
+    ctx.strokeStyle = C0; ctx.lineWidth=5; ctx.lineJoin='round';
+    ctx.shadowColor = C0; ctx.shadowBlur = 14;
+    ctx.beginPath();
+    let lastX=ax, lastY=ay+ah*(1-pts[0]);
+    ctx.moveTo(lastX, lastY);
+    for(let i=0;i<xs.length-1;i++){
+      const f = clamp(prog - i, 0, 1);
+      if(f<=0) break;
+      const x1=ax+aw*i/3, y1=ay+ah*(1-pts[i]);
+      const x2=ax+aw*(i+1)/3, y2=ay+ah*(1-pts[i+1]);
+      const segs=20;
+      for(let k=1;k<=segs;k++){
+        const t=k/segs;
+        const x=x1+(x2-x1)*t;
+        const y=y1+(y2-y1)*(t*t*(3-2*t)); // smooth
+        ctx.lineTo(x,y);
+        lastX=x; lastY=y;
+      }
+    }
+    ctx.stroke(); ctx.shadowBlur=0;
+    // points
+    for(let i=0;i<xs.length;i++){
+      if(prog < i-0.05) break;
+      const x=ax+aw*i/3, y=ay+ah*(1-pts[i]);
+      ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(x,y,7,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle=C0; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(x,y,7,0,Math.PI*2); ctx.stroke();
+    }
+    // end label
+    if(prog>2.6){
+      ctx.fillStyle=C.green; ctx.textAlign='left'; ctx.textBaseline='bottom';
+      ctx.font=`600 28px ${FONT}`;
+      ctx.fillText('-82%', ax+aw+16, ay+ah*0.2);
+    }
+    ctx.restore();
+  }
+  cornerTag('示意画面 · 非临床诊断', lt);
+}
+
+/* ---------- scene 7: validation & attribution ---------- */
+function scene7(lt, dur){
+  const bg = ctx.createRadialGradient(600, 420, 80, 600, 420, 1100);
+  bg.addColorStop(0,'#0d1636'); bg.addColorStop(1,'#04060f');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  // scanner array (5 gantries)
+  const sc = [{x:140,y:300},{x:380,y:300},{x:620,y:300},{x:860,y:300},{x:1100,y:300}];
+  const center = {x:620, y:640};
+  sc.forEach((s,i)=>{
+    const on = ease(clamp((lt - 0.3 - i*0.3)/0.6, 0, 1));
+    // gantry ring
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.lineWidth=5; ctx.strokeStyle=`rgba(120,160,255,${0.25+0.55*on})`;
+    ctx.beginPath(); ctx.ellipse(0,0,74,92,0,0,Math.PI*2); ctx.stroke();
+    ctx.strokeStyle=`rgba(80,110,190,${0.2+0.3*on})`; ctx.lineWidth=14;
+    ctx.beginPath(); ctx.ellipse(0,0,74,92,0,0,Math.PI*2); ctx.stroke();
+    // patient table
+    ctx.strokeStyle=`rgba(120,160,255,${0.2+0.3*on})`; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.moveTo(-140,86); ctx.lineTo(0,86); ctx.stroke();
+    // light on
+    if(on>0){
+      const g = ctx.createRadialGradient(0,0,4,0,0,90);
+      g.addColorStop(0, `rgba(160,210,255,${0.35*on})`); g.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=g; ctx.beginPath(); ctx.ellipse(0,0,90,105,0,0,Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+    // data flow curve to center
+    if(lt>0.8){
+      const fd = (lt*0.55 + i*0.2) % 1;
+      const bez = (t)=>[lerp(s.x, center.x, t), lerp(s.y, center.y, t) + Math.sin(t*Math.PI)*60];
+      // faint path
+      ctx.strokeStyle='rgba(90,130,220,0.16)'; ctx.lineWidth=1.5;
+      ctx.beginPath();
+      for(let k=0;k<=20;k++){ const [px,py]=bez(k/20); k?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+      ctx.stroke();
+      // moving pulse
+      const [px,py]=bez(fd);
+      const g=ctx.createRadialGradient(px,py,0,px,py,14);
+      g.addColorStop(0,'rgba(180,230,255,0.95)'); g.addColorStop(1,'rgba(120,180,255,0)');
+      ctx.fillStyle=g; ctx.beginPath(); ctx.arc(px,py,14,0,Math.PI*2); ctx.fill();
+    }
+  });
+  // central screen panel
+  const ca = ease(clamp((lt-1.2)/0.9,0,1));
+  if(ca>0){
+    ctx.save(); ctx.globalAlpha = ca;
+    ctx.fillStyle='rgba(12,20,46,0.88)';
+    ctx.beginPath(); ctx.roundRect(center.x-330, center.y-100, 660, 300, 18); ctx.fill();
+    ctx.strokeStyle='rgba(90,130,230,0.6)'; ctx.lineWidth=2; ctx.stroke();
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font=`600 26px ${FONT}`; ctx.fillStyle=C.cyan;
+    ctx.fillText('临床验证（示意）', center.x-300, center.y-74);
+    const cards = [
+      {v:'多中心', l:'扫描仪与人群'},
+      {v:'ICC 0.9+', l:'一致性'},
+      {v:'CV < 9%', l:'重复性'},
+      {v:'肝段 ROI', l:'区域验证'},
+    ];
+    const cw=146, gap=12;
+    cards.forEach((c,i)=>{
+      const a = ease(clamp((lt-1.8-i*0.3)/0.6,0,1));
+      const x = center.x-300 + i*(cw+gap), y=center.y-24;
+      ctx.save(); ctx.globalAlpha = ca*a;
+      ctx.fillStyle='rgba(70,110,220,0.16)'; ctx.beginPath(); ctx.roundRect(x,y,cw,140,12); ctx.fill();
+      ctx.strokeStyle='rgba(110,150,255,0.45)'; ctx.lineWidth=1.5; ctx.stroke();
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.font=`700 30px ${FONT}`; ctx.fillStyle='#eef4ff';
+      ctx.fillText(c.v, x+cw/2, y+52);
+      ctx.font=`400 20px ${FONT}`; ctx.fillStyle='rgba(160,175,215,0.9)';
+      ctx.fillText(c.l, x+cw/2, y+104);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+  // attribution on right
+  const aa = ease(clamp((lt-1.0)/1.0, 0, 1));
+  if(aa>0){
+    ctx.save(); ctx.globalAlpha = aa;
+    ctx.fillStyle='rgba(90,130,230,0.03)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font=`500 28px ${FONT}`; ctx.fillStyle='rgba(160,180,225,0.9)';
+    ctx.fillText('临 床 验 证', 1230, 250);
+    ctx.fillStyle=C.gold; ctx.fillRect(1230, 296, 68, 4);
+    ctx.font=`700 58px ${FONT}`; ctx.fillStyle='#f4f7ff';
+    ctx.fillText('大连医科大学', 1230, 340);
+    ctx.fillText('附属第一医院', 1230, 420);
+    ctx.font=`600 42px ${FONT}`; ctx.fillStyle=C.gold;
+    ctx.fillText('放射科 · 刘爱连主任团队', 1230, 530);
+    ctx.font=`400 26px ${FONT}`; ctx.fillStyle='rgba(160,175,215,0.9)';
+    ctx.fillText('把经验沉淀为可复现的标准', 1230, 618);
+    ctx.restore();
+  }
+  cornerTag('示意数据 · 非临床诊断', lt);
+}
+
+/* ---------- scene 8: finale & credits ---------- */
+function scene8(lt, dur){
+  const bg = ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#060a18'); bg.addColorStop(1,'#03050b');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  const endFade = clamp((lt - 5.6)/1.2, 0, 1); // to credits
+  // reading room bg during first part
+  if(lt < 6.2){
+    const roomA = 1 - ease(clamp((lt-4.8)/1.2,0,1));
+    ctx.save(); ctx.globalAlpha = roomA;
+    // center screen with 7 layers
+    ctx.fillStyle='rgba(10,16,38,0.9)';
+    ctx.beginPath(); ctx.roundRect(560, 120, 800, 620, 16); ctx.fill();
+    ctx.strokeStyle='rgba(90,130,230,0.4)'; ctx.lineWidth=2; ctx.stroke();
+    // 7 mini layers rotating
+    const rot = lt*0.25;
+    for(let i=0;i<LAYERS.length;i++){
+      const L=LAYERS[i];
+      const y=420 + (i-3)*66;
+      const dx = Math.sin(rot + i*0.5)*26;
+      ctx.save();
+      liverPath(ctx, 960+dx, y, 150*Math.abs(Math.cos(rot+i*0.5))*0.6+90, 62);
+      ctx.fillStyle=hexA(L.color, 0.35); ctx.fill();
+      ctx.strokeStyle=hexA(L.color, 0.9); ctx.lineWidth=1.5; ctx.stroke();
+      ctx.restore();
+    }
+    // doctor standing silhouette walking toward screen
+    const walk = ease(clamp(lt/3.4,0,1));
+    const dx = lerp(700, 1000, walk);
+    const s = lerp(300, 230, walk);
+    drawDoctor(ctx, dx, 1140, s);
+    ctx.restore();
+  }
+  // title
+  const ta = ease(clamp((lt-2.4)/1.4,0,1)) * (1 - ease(clamp((lt-5.4)/0.8,0,1)));
+  if(ta>0){
+    ctx.save(); ctx.globalAlpha = ta;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`700 128px ${FONT}`; ctx.fillStyle='#f4f7ff';
+    ctx.shadowColor='rgba(120,170,255,0.55)'; ctx.shadowBlur=34;
+    ctx.fillText('多模态肝脏 MRI', 960, 400);
+    ctx.shadowBlur=0;
+    ctx.font=`500 44px ${FONT}`; ctx.fillStyle=C.gold;
+    ctx.fillText('从看图，到读数字。', 960, 505);
+    ctx.restore();
+  }
+  // credits
+  if(endFade>0){
+    ctx.save(); ctx.globalAlpha = endFade;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`600 44px ${FONT}`; ctx.fillStyle='#f4f7ff';
+    ctx.fillText('大连医科大学附属第一医院 · 放射科', 960, 390);
+    ctx.font=`500 36px ${FONT}`; ctx.fillStyle=C.gold;
+    ctx.fillText('刘爱连主任团队', 960, 456);
+    ctx.fillStyle='rgba(140,155,200,0.85)'; ctx.fillRect(810, 512, 300, 2);
+    ctx.font=`400 28px ${FONT}`; ctx.fillStyle='rgba(170,185,225,0.9)';
+    ctx.fillText('科研进展 · 非临床诊断', 960, 566);
+    ctx.font=`400 22px ${FONT}`; ctx.fillStyle='rgba(110,125,170,0.8)';
+    ctx.fillText('数据与界面为概念示意 · MRx 多模态 MRI 思路改编', 960, 620);
+    ctx.restore();
+  }
+}
+
+/* ---------- corner tag & subtitle ---------- */
+function cornerTag(text, lt){
+  const a = ease(clamp((lt-1.0)/0.6,0,1));
+  if(a<=0) return;
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.font = `500 22px ${FONT}`; ctx.textAlign='right'; ctx.textBaseline='bottom';
+  ctx.fillStyle='rgba(160,175,215,0.75)';
+  ctx.fillText(text, W-70, H-56);
+  ctx.restore();
+}
+
+const NARRATION = [
+  "几十年来，放射科医生读肝脏 MRI，读的其实是一张张黑白照片。",
+  "如果一次扫描，就能把肝脏的形态、血流、脂肪、铁和硬度全部测出来呢？",
+  "形态、扩散、血流、脂肪、铁沉积、纤维化硬度、肝胆摄取功能——多参数一次采集，全肝每个体素都可量化。",
+  "硬化肝里的小结节，常规序列常常分不清。把多参数指标交给智能体联合判读，分类与置信度一目了然。",
+  "脂肪肝有多少脂肪？铁过载有多少铁？肝有多硬？不用穿刺、不用估算，三个数字直接给出。",
+  "治疗之后，病灶里还剩多少活性？智能体自动分割、自动对比，疗效评估从主观描述变成可量化的数字。",
+  "在临床验证中，它把经验沉淀为可复现的标准——这是大连医科大学附属第一医院，刘爱连主任团队的方向。",
+  "肝脏多模态 MRI，从看图，到读数字。",
+];
+const AUDIO_DUR = [6.58, 7.0, 10.44, 9.31, 8.36, 9.44, 9.17, 4.27];
+const SCENES = [
+  {start:0,  end:8,  draw:scene1},
+  {start:8,  end:18, draw:scene2},
+  {start:18, end:33, draw:scene3},
+  {start:33, end:45, draw:scene4},
+  {start:45, end:57, draw:scene5},
+  {start:57, end:69, draw:scene6},
+  {start:69, end:81, draw:scene7},
+  {start:81, end:93, draw:scene8},
+];
+const AUDIO_OFFSET = 0.6;
+
+// build caption chunks
+const CAPTIONS = [];
+SCENES.forEach((sc, i) => {
+  const text = NARRATION[i];
+  const parts = text.match(/[^，。？—]+[，。？—]*/g) || [text];
+  const totalChars = parts.reduce((a,s)=>a+s.length,0);
+  let t = sc.start + AUDIO_OFFSET;
+  parts.forEach(p => {
+    const d = AUDIO_DUR[i] * p.length / totalChars;
+    CAPTIONS.push({start:t, end:t+d, text:p.trim()});
+    t += d;
+  });
+});
+
+function drawSubtitle(t){
+  if(!showSubs) return;
+  const cap = CAPTIONS.find(c => t >= c.start - 0.05 && t < c.end + 0.1);
+  if(!cap) return;
+  ctx.save();
+  const fs = 42;
+  ctx.font = `500 ${fs}px ${FONT}`;
+  const tw = ctx.measureText(cap.text).width;
+  const padX = 34, boxW = tw + padX*2, boxH = 72;
+  const x = (W-boxW)/2, y = 968;
+  const a = clamp((t-cap.start)/0.2,0,1) * clamp((cap.end+0.1-t)/0.2,0,1);
+  ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(4,8,20,0.65)';
+  ctx.beginPath(); ctx.roundRect(x, y, boxW, boxH, 14); ctx.fill();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle = '#f4f7ff';
+  ctx.fillText(cap.text, W/2, y+boxH/2+2);
+  ctx.restore();
+}
+
+/* ---------- master draw ---------- */
+function drawFrame(t){
+  ctx.clearRect(0,0,W,H);
+  let scene = SCENES[0];
+  for(const s of SCENES){ if(t>=s.start && t<s.end){ scene=s; break; } }
+  const lt = t - scene.start, dur = scene.end - scene.start;
+  ctx.save();
+  scene.draw(Math.max(0,lt), dur);
+  ctx.restore();
+  // vignette
+  const vg = ctx.createRadialGradient(W/2,H/2, H*0.45, W/2,H/2, H*1.0);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.55)');
+  ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+  // scene fade in/out
+  let fadeA = 0;
+  if(lt < 0.45) fadeA = Math.max(fadeA, 1 - lt/0.45);
+  if(dur - lt < 0.32 && scene !== SCENES[SCENES.length-1]) fadeA = Math.max(fadeA, 1 - (dur-lt)/0.32);
+  if(fadeA>0){ ctx.fillStyle = `rgba(3,5,12,${fadeA})`; ctx.fillRect(0,0,W,H); }
+  drawSubtitle(t);
+}
+
+/* ---------- playback ---------- */
+let t = 0, playing = false, lastTs = 0, showSubs = true, musicOn = true;
+const vo = new Audio();
+vo.preload = 'auto';
+const btnPlay = document.getElementById('btnPlay');
+const btnRestart = document.getElementById('btnRestart');
+const scrub = document.getElementById('scrub');
+const timeLabel = document.getElementById('timeLabel');
+const btnSub = document.getElementById('btnSub');
+const btnMusic = document.getElementById('btnMusic');
+const btnRec = document.getElementById('btnRec');
+const btnFull = document.getElementById('btnFull');
+
+function fmt(s){ s=Math.max(0,Math.floor(s)); const m=Math.floor(s/60); return String(m).padStart(2,'0')+':'+String(s%60).padStart(2,'0'); }
+
+function activeLine(t){
+  for(let i=0;i<SCENES.length;i++){
+    const s = SCENES[i].start + AUDIO_OFFSET;
+    if(t >= s && t < s + AUDIO_DUR[i]) return {i, offset: t-s};
+  }
+  return null;
+}
+let curLine = -1;
+function syncVoice(){
+  const line = activeLine(t);
+  if(playing && line){
+    if(curLine !== line.i){
+      curLine = line.i;
+      vo.src = 'audio/line' + (line.i+1) + '.m4a';
+      vo.currentTime = Math.max(0, line.offset);
+      vo.play().catch(()=>{});
+    }
+  } else {
+    if(curLine !== -1){ curLine = -1; vo.pause(); }
+  }
+}
+
+/* ambient drone via WebAudio */
+let audioCtx=null, droneGain=null, masterGain=null, mediaDest=null, voSource=null;
+function ensureAudio(){
+  if(audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = 0.9; masterGain.connect(audioCtx.destination);
+  try { mediaDest = audioCtx.createMediaStreamDestination(); masterGain.connect(mediaDest); } catch(e){}
+  // drone pad
+  droneGain = audioCtx.createGain(); droneGain.gain.value = musicOn ? 0.045 : 0;
+  const lp = audioCtx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value = 320;
+  droneGain.connect(lp); lp.connect(masterGain);
+  const freqs = [55, 82.5, 110, 164.8];
+  freqs.forEach((f,i)=>{
+    const o = audioCtx.createOscillator();
+    o.type = i%2 ? 'sine' : 'triangle'; o.frequency.value = f;
+    const og = audioCtx.createGain(); og.gain.value = [0.5,0.35,0.22,0.1][i];
+    o.connect(og); og.connect(droneGain); o.start();
+  });
+  // slow LFO
+  const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.12;
+  const lfoG = audioCtx.createGain(); lfoG.gain.value = 0.018;
+  lfo.connect(lfoG); lfoG.connect(droneGain.gain); lfo.start();
+  if(voSource===null){ try{ voSource = audioCtx.createMediaElementSource(vo); voSource.connect(masterGain); }catch(e){} }
+}
+function setMusicGain(){
+  if(droneGain) droneGain.gain.setTargetAtTime(musicOn && playing ? 0.05 : 0, audioCtx.currentTime, 0.3);
+}
+
+function render(){
+  drawFrame(t);
+  scrub.value = t;
+  timeLabel.textContent = fmt(t) + ' / ' + fmt(TOTAL);
+}
+function loop(ts){
+  const dt = Math.min(0.1, (ts - lastTs)/1000 || 0);
+  lastTs = ts;
+  if(playing){
+    t += dt;
+    if(t >= TOTAL){ t = TOTAL; pause(); showEnded(); }
+    syncVoice();
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+function play(){
+  if(t >= TOTAL - 0.05) t = 0;
+  ensureAudio();
+  if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  playing = true; curLine = -1; syncVoice(); setMusicGain();
+  btnPlay.textContent = '⏸ 暂停';
+}
+function pause(){
+  playing = false; vo.pause(); curLine = -1; setMusicGain();
+  btnPlay.textContent = '▶ 播放';
+}
+function showEnded(){ btnPlay.textContent = '▶ 重新播放'; }
+function seek(x){
+  t = clamp(x, 0, TOTAL);
+  curLine = -1; vo.pause();
+  if(playing) syncVoice();
+  render();
+}
+
+btnPlay.onclick = ()=>{ ensureAudio(); playing ? pause() : play(); };
+btnRestart.onclick = ()=>{ t = 0; curLine = -1; vo.pause(); if(!playing) play(); else { curLine=-1; } render(); };
+scrub.oninput = ()=> seek(parseFloat(scrub.value));
+btnSub.onclick = ()=>{ showSubs = !showSubs; btnSub.textContent = '字幕：' + (showSubs?'开':'关'); render(); };
+btnMusic.onclick = ()=>{ musicOn = !musicOn; btnMusic.textContent = '音乐：' + (musicOn?'开':'关'); ensureAudio(); setMusicGain(); };
+btnFull.onclick = ()=>{ const el = document.querySelector('.stage'); if(document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); };
+window.addEventListener('keydown', e=>{
+  if(e.code === 'Space'){ e.preventDefault(); ensureAudio(); playing ? pause() : play(); }
+  if(e.code === 'ArrowRight') seek(t + 2);
+  if(e.code === 'ArrowLeft') seek(t - 2);
+});
+
+/* ---------- WebM recording ---------- */
+let recorder = null, recChunks = [], recordStopTimer = null;
+function pickMime(){
+  const cands = ['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+  return cands.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+function startRecording(){
+  if(recorder){ return; }
+  ensureAudio();
+  if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const stream = cv.captureStream(30);
+  if(mediaDest){ mediaDest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr)); }
+  const mime = pickMime();
+  recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 9_000_000 });
+  recChunks = [];
+  recorder.ondataavailable = e => { if(e.data && e.data.size) recChunks.push(e.data); };
+  recorder.onstop = ()=>{
+    const blob = new Blob(recChunks, {type: mime || 'video/webm'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'liver-multiparametric-mri-film.webm';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 60000);
+    recorder = null; btnRec.classList.remove('on'); btnRec.textContent = '⏺ 录制 WebM';
+  };
+  t = 0; curLine = -1; vo.pause();
+  render();
+  recorder.start(1000);
+  btnRec.classList.add('on'); btnRec.textContent = '⏹ 录制中… ' + fmt(TOTAL);
+  play();
+  clearTimeout(recordStopTimer);
+  recordStopTimer = setTimeout(()=> stopRecording(), (TOTAL + 0.6) * 1000);
+}
+function stopRecording(){
+  clearTimeout(recordStopTimer);
+  if(recorder && recorder.state !== 'inactive'){ recorder.stop(); }
+  pause();
+}
+btnRec.onclick = ()=>{ recorder ? stopRecording() : startRecording(); };
+
+/* ---------- boot ---------- */
+window.film = { seek, play, pause, get t(){return t;}, set subs(v){ showSubs=v; btnSub.textContent='字幕：'+(v?'开':'关'); render(); }, startRecording, stopRecording, get recording(){ return !!recorder; } };
+render();
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
